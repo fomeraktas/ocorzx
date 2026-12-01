@@ -32,7 +32,10 @@ def get(url, headers, timeout=60, data=None, retry429=False):
             except Exception:
                 wait = 65
             print("429, bekleniyor:", wait, "sn")
-            time.sleep(min(max(wait, 5), 180) + 2)
+            if wait > 180:
+                until = (datetime.now(TZ) + timedelta(seconds=wait)).strftime("%H:%M")
+                raise HTTPErr(f"WB limiti dolu, {until}'den sonra tekrar dene")
+            time.sleep(max(wait, 5) + 2)
             return get(url, headers, timeout, data, retry429 - 1 if retry429 is not True else 2)
         raise HTTPErr(f"HTTP {e.code}: {body}")
 
@@ -175,6 +178,92 @@ def flip(d1, d2, today):
 
 
 # ---------------- WILDBERRIES ----------------
+def _flat(o, path=""):
+    if isinstance(o, dict):
+        for k, v in o.items():
+            yield from _flat(v, path + "/" + str(k))
+    elif isinstance(o, list):
+        return
+    else:
+        yield path, o
+
+
+def _pick(item, keys, avoid=("past", "previous", "comparison", "dynamic")):
+    for p, v in _flat(item):
+        k = p.rsplit("/", 1)[-1]
+        if k in keys and isinstance(v, (int, float)) and not any(a in p.lower() for a in avoid):
+            return v
+    return None
+
+
+def _items(js):
+    # nmId iceren kayitlarin listesini bul
+    if isinstance(js, list):
+        if js and isinstance(js[0], dict) and any(
+                k in json.dumps(js[0])[:3000] for k in ('"nmId"', '"nmID"')):
+            return js
+        for x in js:
+            r = _items(x)
+            if r:
+                return r
+    elif isinstance(js, dict):
+        for v in js.values():
+            r = _items(v)
+            if r:
+                return r
+    return []
+
+
+def wb_analytics(d1, d2):
+    h = {"Authorization": WB, "Content-Type": "application/json", "Accept": "application/json"}
+    host = "https://seller-analytics-api.wildberries.ru"
+    rows = []
+    try:
+        off = 0
+        while off < 5000:
+            body = json.dumps({"selectedPeriod": {"start": d1.strftime("%Y-%m-%d"), "end": d2.strftime("%Y-%m-%d")},
+                               "limit": 100, "offset": off}).encode()
+            js = get(host + "/api/analytics/v3/sales-funnel/products", h, 60, body, retry429=True)
+            if off == 0:
+                print("WB analytics v3 sample:", json.dumps(js, ensure_ascii=False)[:800])
+            it = _items(js)
+            rows += it
+            if len(it) < 100:
+                break
+            off += 100
+    except HTTPErr as e:
+        if "404" not in str(e):
+            raise
+        page = 1
+        while page < 50:
+            body = json.dumps({"period": {"begin": d1.strftime("%Y-%m-%d 00:00:00"),
+                                          "end": d2.strftime("%Y-%m-%d 23:59:59")}, "page": page}).encode()
+            js = get(host + "/api/v2/nm-report/detail", h, 60, body, retry429=True)
+            rows += _items(js)
+            if not ((js.get("data") or {}).get("isNextPage")):
+                break
+            page += 1
+    prods, total, qty = {}, 0.0, 0
+    for r in rows:
+        q = _pick(r, ("orderCount", "ordersCount")) or 0
+        sm = _pick(r, ("orderSum", "ordersSumRub")) or 0
+        if not q:
+            continue
+        n = " ".join(str(x) for x in [_pick_s(r, ("title", "name")), _pick_s(r, ("vendorCode",))] if x) \
+            or str(_pick(r, ("nmId", "nmID")))
+        qty += int(q)
+        total += float(sm)
+        add(prods, n, int(q), float(sm))
+    return block("🟪 <b>Wildberries</b> (analitik)", qty, qty, total, prods, cur="₽")
+
+
+def _pick_s(item, keys):
+    for p, v in _flat(item):
+        if p.rsplit("/", 1)[-1] in keys and isinstance(v, str) and v:
+            return v
+    return None
+
+
 def wildberries(d1, d2):
     if not WB:
         return []
@@ -206,7 +295,12 @@ def wildberries(d1, d2):
         extra = [f"İptal: {canc}"] if canc else []
         return block("🟪 <b>Wildberries</b>", qty, qty, total, prods, cur="", extra=extra)
     except Exception as e:
-        return ["", f"🟪 Wildberries: veri alınamadı ({html.escape(str(e))[:300]})"]
+        print("WB statistics hata:", e)
+        try:
+            return wb_analytics(d1, d2)
+        except Exception as e2:
+            return ["", f"🟪 Wildberries: veri alınamadı ({html.escape(str(e))[:200]})",
+                    f"Analitik yedek: {html.escape(str(e2))[:200]}"]
 
 
 # ---------------- SHOPIFY ----------------
