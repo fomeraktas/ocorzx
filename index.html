@@ -807,7 +807,7 @@ function loadOrdersFile(file) {
       const findCol=(h,tests)=>h.findIndex(x=>tests.some(t=>t(x)));
       for(let i=0;i<rows.length;i++){
         const r=rows[i], j=r.join(' ').toLowerCase();
-        if(j.includes('номер')&&j.includes('заказ')&&hdr<0){
+                if((j.includes('номер')||j.includes('№'))&&j.includes('заказ')&&hdr<0){
           hdr=i;
           const h=r.map(x=>String(x).toLowerCase().replace(/\s+/g,' ').trim());
           const n=findCol(h,[x=>x.includes('номер')&&x.includes('заказ'),x=>x==='№ заказа'||x==='заказ']);
