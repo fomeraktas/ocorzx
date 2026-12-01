@@ -1,0 +1,24 @@
+name: Telegram rapor komutlari
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+concurrency:
+  group: tg-komut
+  cancel-in-progress: false
+jobs:
+  komut:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: python gun_sonu.py
+        env:
+          MODE: poll
+          TELEGRAM_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          FLIP_TOKEN: ${{ secrets.FLIP_TOKEN }}
+          KASPI_TOKEN: ${{ secrets.KASPI_TOKEN }}
+          WB_TOKEN: ${{ secrets.WB_TOKEN }}
+          SHOPIFY_CLIENT_ID: ${{ secrets.SHOPIFY_CLIENT_ID }}
+          SHOPIFY_CLIENT_SECRET: ${{ secrets.SHOPIFY_CLIENT_SECRET }}
