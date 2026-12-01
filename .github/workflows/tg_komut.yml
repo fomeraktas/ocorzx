@@ -1,20 +1,29 @@
 name: Telegram rapor komutlari
 on:
-  schedule:
-    - cron: "*/5 * * * *"
   workflow_dispatch:
+    inputs:
+      text:
+        description: "Telegram komutu"
+        required: false
+        default: ""
+      chat:
+        description: "Telegram chat id"
+        required: false
+        default: ""
 concurrency:
   group: tg-komut
   cancel-in-progress: false
 jobs:
   komut:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: python gun_sonu.py
+      - run: python -u gun_sonu.py
         env:
-          MODE: poll
+          MODE: cmd
+          CMD_TEXT: ${{ github.event.inputs.text }}
+          CMD_CHAT: ${{ github.event.inputs.chat }}
           TELEGRAM_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           FLIP_TOKEN: ${{ secrets.FLIP_TOKEN }}
