@@ -549,12 +549,118 @@ def send(lines, chat=TG_CHAT):
     print("\n".join(lines))
 
 
+# ---------------- WB STOK ----------------
+def wb_stocks(chat):
+    h = {"Authorization": WB}
+    rows, src = None, ""
+    try:
+        rows = get("https://statistics-api.wildberries.ru/api/v1/supplier/stocks?dateFrom=2019-06-20T00:00:00",
+                   h, 90, retry429=True)
+        src = "statistics"
+    except Exception as e1:
+        print("stocks v1 hata:", e1, flush=True)
+        try:
+            base = "https://seller-analytics-api.wildberries.ru/api/v1/warehouse_remains"
+            tid = get(base + "?groupByNm=true&groupBySa=true&groupByBarcode=true", h, 60, retry429=True)["data"]["taskId"]
+            for _ in range(30):
+                time.sleep(10)
+                st = get(f"{base}/tasks/{tid}/status", h, 30, retry429=True).get("data", {}).get("status")
+                if st == "done":
+                    break
+            rem = get(f"{base}/tasks/{tid}/download", h, 120, retry429=True)
+            rows = []
+            for r in rem or []:
+                for w in r.get("warehouses") or []:
+                    nm = w.get("warehouseName") or ""
+                    if nm.startswith(("В пути", "Всего")):
+                        continue
+                    rows.append({"nmId": r.get("nmId"), "supplierArticle": r.get("vendorCode"), "barcode": r.get("barcode"),
+                                 "subject": r.get("subjectName"), "brand": r.get("brand"),
+                                 "warehouseName": nm, "quantity": w.get("quantity") or 0,
+                                 "inWayToClient": 0, "inWayFromClient": 0})
+            src = "analitik"
+        except Exception as e2:
+            send([f"🟪 WB stok alınamadı.\nstocks: {html.escape(str(e1))[:200]}\nanalitik: {html.escape(str(e2))[:200]}"], chat)
+            return
+    # kart bilgisi: isim + raf omru
+    cards = {}
+    try:
+        cur = {"limit": 100}
+        while True:
+            body = json.dumps({"settings": {"cursor": cur, "filter": {"withPhoto": -1}}}).encode()
+            js = get("https://content-api.wildberries.ru/content/v2/get/cards/list", {**h, "Content-Type": "application/json"},
+                     60, body, retry429=True)
+            for c in js.get("cards") or []:
+                life = ""
+                for ch in c.get("characteristics") or []:
+                    if "годност" in str(ch.get("name", "")).lower():
+                        v = ch.get("value")
+                        life = ", ".join(map(str, v)) if isinstance(v, list) else str(v)
+                cards[c.get("nmID")] = {"title": c.get("title") or "", "life": life}
+            cu = js.get("cursor") or {}
+            if (cu.get("total") or 0) < 100:
+                break
+            cur = {"limit": 100, "updatedAt": cu.get("updatedAt"), "nmID": cu.get("nmID")}
+    except Exception as e:
+        print("cards hata:", e, flush=True)
+    prods, whs = {}, {}
+    for r in rows or []:
+        k = r.get("nmId")
+        p = prods.setdefault(k, {"art": r.get("supplierArticle") or "", "bc": set(), "q": 0, "to": 0, "back": 0, "wh": {},
+                                 "name": (cards.get(k) or {}).get("title") or " ".join(
+                                     x for x in [r.get("subject"), r.get("brand")] if x) or str(r.get("supplierArticle") or k)})
+        if r.get("barcode"):
+            p["bc"].add(str(r.get("barcode")))
+        q = int(r.get("quantity") or 0)
+        p["q"] += q
+        p["to"] += int(r.get("inWayToClient") or 0)
+        p["back"] += int(r.get("inWayFromClient") or 0)
+        w = r.get("warehouseName") or "?"
+        p["wh"][w] = p["wh"].get(w, 0) + q
+        whs[w] = whs.get(w, 0) + q
+    items = sorted(prods.items(), key=lambda x: -x[1]["q"])
+    tq = sum(p["q"] for _, p in items)
+    now = datetime.now(TZ).strftime("%d.%m.%Y %H:%M")
+    lines = [f"🟪 <b>Wildberries stok — {now}</b>", f"Ürün: <b>{len(items)}</b> | Toplam stok: <b>{tq}</b> adet"]
+    for w, q in sorted(whs.items(), key=lambda x: -x[1])[:6]:
+        lines.append(f"🏬 {html.escape(w)}: {q}")
+    zero = [p for _, p in items if p["q"] == 0]
+    if zero:
+        lines.append(f"⚠️ Stoğu biten: {len(zero)} ürün")
+    for k, p in items[:8]:
+        lines.append(f"• {html.escape(p['name'])[:60]} — {p['q']}")
+    send(lines, chat)
+    e = html.escape
+    wl = [w for w, _ in sorted(whs.items(), key=lambda x: -x[1])]
+    css = ("body{margin:0;font-family:-apple-system,Segoe UI,Roboto,sans-serif;background:#f5f6f8;color:#1f2430}"
+           ".w{max-width:1200px;margin:auto;padding:20px 14px}.p{background:#fff;border-radius:12px;padding:14px;margin-top:14px;overflow-x:auto}"
+           "table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;color:#6b7280;border-bottom:2px solid #e5e7eb;padding:6px 4px;white-space:nowrap}"
+           "td{padding:6px 4px;border-bottom:1px solid #eef0f3}td.n,th.n{text-align:right;white-space:nowrap}.z td{background:#fef2f2}.x{color:#6b7280;font-size:12px}"
+           "tr.t td{font-weight:700;background:#f9fafb;border-top:2px solid #e5e7eb}")
+    o = [f"<!DOCTYPE html><html lang='tr'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+         f"<title>WB stok {now}</title><style>{css}</style></head><body><div class='w'><h1>🟪 Wildberries stok</h1>"
+         f"<div class='x'>{now} · {len(items)} ürün · {tq} adet · kaynak: {src}</div><div class='p'><table><tr><th>Ürün</th><th>Artikel</th>"
+         f"<th>Barkod</th><th>Raf ömrü</th><th class='n'>Toplam</th><th class='n'>Müşteriye yolda</th><th class='n'>İade yolda</th>"
+         + "".join(f"<th class='n'>{e(w)}</th>" for w in wl) + "</tr>"]
+    for k, p in items:
+        o.append(f"<tr class='{'z' if p['q'] == 0 else ''}'><td>{e(p['name'])}<br><span class='x'>nmID {k}</span></td><td>{e(str(p['art']))}</td>"
+                 f"<td class='x'>{e(', '.join(sorted(p['bc'])))}</td><td>{e((cards.get(k) or {}).get('life') or '-')}</td>"
+                 f"<td class='n'><b>{p['q']}</b></td><td class='n'>{p['to'] or ''}</td><td class='n'>{p['back'] or ''}</td>"
+                 + "".join(f"<td class='n'>{p['wh'].get(w) or ''}</td>" for w in wl) + "</tr>")
+    o.append(f"<tr class='t'><td>TOPLAM</td><td></td><td></td><td></td><td class='n'>{tq}</td>"
+             f"<td class='n'>{sum(p['to'] for _, p in items)}</td><td class='n'>{sum(p['back'] for _, p in items)}</td>"
+             + "".join(f"<td class='n'>{whs[w]}</td>" for w in wl) + "</tr></table></div>"
+             "<div class='x' style='margin-top:10px'>Raf ömrü = WB kartındaki 'Срок годности' bilgisi. Parti bazında son kullanma tarihi WB API'de yok.</div>"
+             "</div></body></html>")
+    send_doc("\n".join(o), "wb_stok_" + datetime.now(TZ).strftime("%Y%m%d") + ".html", chat, "📦 WB stok detay")
+
+
 def day0(d):
     return d.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 HELP = ("Komutlar:\n/bugun — bugün\n/dun — dün\n/hafta — son 7 gün\n/ay — bu ay\n"
-        "/gecenay — geçen ay\n/rapor 01.11.2026 30.11.2026 — tarih aralığı\n/rapor 15.11.2026 — tek gün\n\nTek platform: başına /wb, /kaspi, /flip veya /shopify yaz\n/wb — son 30 gün WB\n/wb ay, /wb gecenay, /wb 01.11.2026 30.11.2026")
+        "/gecenay — geçen ay\n/rapor 01.11.2026 30.11.2026 — tarih aralığı\n/rapor 15.11.2026 — tek gün\n\nTek platform: başına /wb, /kaspi, /flip veya /shopify yaz\n/wb — son 30 gün WB\n/wb ay, /wb gecenay, /wb 01.11.2026 30.11.2026\n\n/wbstok — WB stokları (depo bazında)")
 
 
 def parse(text):
@@ -588,6 +694,10 @@ def handle(text, chat):
         return
     if text.strip().lower().startswith(("/start", "/yardim", "/yardım", "/help")):
         send([HELP], chat)
+        return
+    if re.match(r"^/?(wb ?stok|stok|wbstock)", text.strip().lower()):
+        send(["⏳ WB stok hazırlanıyor..."], chat)
+        wb_stocks(chat)
         return
     low = text.lower()
     plats = tuple(p for p, rx in [("kaspi", r"kaspi"), ("shopify", r"shop"),
