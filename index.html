@@ -1322,7 +1322,7 @@ async function delRef(i){
   if(!confirm(`Удалить запись?\n${x.a} — ${x.b}`)) return;
   await removePair(x.a,x.b); renderRef();
 }
-}
+
 
 async function clearRef(){await sbFetch('ref_map?barcode=neq.null','DELETE');refMap={};renderRef();}
 
