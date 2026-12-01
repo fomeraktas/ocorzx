@@ -10,6 +10,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: python gun_sonu.py
         env:
-          SB_KEY: ${{ secrets.SB_KEY }}
-          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SB_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1jZXB3cG5zbG5vcHByc3hzcXFrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzkyNjI1NTcsImV4cCI6MjA5NDgzODU1N30.qFuGOKIKOOm7UifAu3A-fl-pKxI5WfwrO4xtH_PcceM
+          TELEGRAM_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
