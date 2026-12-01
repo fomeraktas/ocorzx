@@ -1,4 +1,4 @@
-import html, json, os, re, sys, time, urllib.request, urllib.parse, urllib.error
+import difflib, html, json, os, re, sys, time, urllib.request, urllib.parse, urllib.error
 from datetime import datetime, timedelta, timezone
 
 TG_TOKEN = os.environ["TELEGRAM_TOKEN"]
@@ -395,11 +395,25 @@ def report(d1, d2, plats=ALL):
     return lines
 
 # ---------------- HTML RAPOR ----------------
-def _key(n):
-    k = str(n or "?").lower().replace("ё", "е").replace("®", "")
-    k = re.sub(r"\borzax\b|\bорзакс\b", " ", k)
-    k = re.sub(r"[^\w]+", " ", k)
-    return re.sub(r"\s+", " ", k).strip() or "?"
+TR = dict(zip("абвгдежзийклмнопрстуфхцчшщъыьэюяё", ["a","b","v","g","d","e","zh","z","i","y","k","l","m","n","o","p","r","s","t","u","f","h","ts","ch","sh","sch","","y","","e","yu","ya","e"]))
+STOP = {"orzax","orzaks","ocean","oushen","okean","vitamin","vitaminy","vitamini","dlya","i","s","sht","ml","mg","me","iu","mkg","kapsul","kapsuly","kapsula","shipuchih","the","pishchevaya","dobavka","bad"}
+def _tok(n):
+    s = str(n or "").lower().replace("ё", "е")
+    s = "".join(TR.get(c, c) for c in s)
+    s = s.replace("+", " plus ")
+    nums = set(re.findall(r"\d+", s))
+    syn = {"spray": "sprey", "drops": "kapli", "damla": "kapli", "syrup": "sirop", "surup": "sirop", "tablets": "tabletok", "tablet": "tabletok"}
+    words = [syn.get(w, w)[:5] for w in re.findall(r"[a-z]+", s) if w not in STOP and len(w) > 1]
+    return set(words), nums
+def similar(a, b):
+    (wa, na), (wb, nb) = a, b
+    if na and nb and na != nb:
+        return False
+    if not wa or not wb:
+        return False
+    j = len(wa & wb) / len(wa | wb)
+    r = difflib.SequenceMatcher(None, " ".join(sorted(wa)), " ".join(sorted(wb))).ratio()
+    return j >= 0.75 or r >= 0.9
 
 
 def build_html(title, notes):
@@ -440,24 +454,31 @@ tr.t td{font-weight:700;border-top:2px solid #e5e7eb;background:#f9fafb}.bar i{d
                    f"<td class='n'>{money(sum(s for _, (_, s) in rows))} {e(d['cur'])}</td></tr></table></div>")
     if DATA:
         plats = [d["plat"] for d in DATA]
-        piv = {}
-        for d in DATA:
-            for n, (q, s) in d["prods"].items():
-                r = piv.setdefault(_key(n), {"names": {}, "q": {}, "s": 0.0, "ox": 0.0})
+        allp = sorted(((n, q, s, d) for d in DATA for n, (q, s) in d["prods"].items()), key=lambda x: -x[1])
+        clus = []
+        for n, q, s, d in allp:
+            tk = _tok(n)
+            r = next((c for c in clus if similar(c["tk"], tk)), None)
+            if r is None:
+                r = {"tk": tk, "names": {}, "q": {}, "s": 0.0, "ox": 0.0}
+                clus.append(r)
+            if True:
                 r["names"][n] = r["names"].get(n, 0) + q
                 r["q"][d["plat"]] = r["q"].get(d["plat"], 0) + q
                 if d["cur"] == "₸":
                     r["s"] += s
                 else:
                     r["ox"] += s
-        rows = sorted(piv.values(), key=lambda r: -sum(r["q"].values()))
+        rows = sorted(clus, key=lambda r: -sum(r["q"].values()))
         out.append("<div class='p'><h2>Toplam — tüm marketplace'ler (pivot)</h2>"
-                   "<div class='m'>Aynı isimdeki ürünler birleştirildi. Tutar sütunu sadece ₸ platformların toplamı.</div>"
+                   "<div class='m'>Benzer isimli ürünler otomatik birleştirildi (gri yazı = birleşen isimler). Tutar sütunu sadece ₸ platformların toplamı.</div>"
                    "<table><tr><th>Ürün</th>" + "".join(f"<th class='n'>{e(p.split(' (')[0].split(' —')[0])}</th>" for p in plats)
                    + "<th class='n'>Toplam adet</th><th class='n'>Tutar ₸</th></tr>")
         for r in rows:
             nm = max(r["names"].items(), key=lambda x: x[1])[0]
-            out.append(f"<tr><td>{e(str(nm))}</td>" + "".join(f"<td class='n'>{r['q'].get(p, '') or ''}</td>" for p in plats)
+            oth = [x for x in r["names"] if x != nm]
+            sub = f"<br><span class='x'>{e(' · '.join(map(str, oth)))}</span>" if oth else ""
+            out.append(f"<tr><td>{e(str(nm))}{sub}</td>" + "".join(f"<td class='n'>{r['q'].get(p, '') or ''}</td>" for p in plats)
                        + f"<td class='n'><b>{sum(r['q'].values())}</b></td><td class='n'>{money(r['s'])}</td></tr>")
         out.append("<tr class='t'><td>TOPLAM</td>" + "".join(f"<td class='n'>{sum(r['q'].get(p, 0) for r in rows)}</td>" for p in plats)
                    + f"<td class='n'>{sum(sum(r['q'].values()) for r in rows)}</td><td class='n'>{money(sum(r['s'] for r in rows))}</td></tr></table></div>")
