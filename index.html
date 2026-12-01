@@ -802,15 +802,26 @@ function loadOrdersFile(file) {
       const wb = XLSX.read(e.target.result, {type:'array'});
       const ws = wb.Sheets[wb.SheetNames[0]];
       const rows = XLSX.utils.sheet_to_json(ws, {header:1, defval:''});
-      let parsed=[], cur=null, hdr=-1;
+            let parsed=[], cur=null, hdr=-1;
+      let ci={num:1,name:2,art:3,qty:5};
+      const findCol=(h,tests)=>h.findIndex(x=>tests.some(t=>t(x)));
       for(let i=0;i<rows.length;i++){
         const r=rows[i], j=r.join(' ').toLowerCase();
-        if(j.includes('номер')&&j.includes('заказ')&&hdr<0){hdr=i;continue;}
+        if(j.includes('номер')&&j.includes('заказ')&&hdr<0){
+          hdr=i;
+          const h=r.map(x=>String(x).toLowerCase().replace(/\s+/g,' ').trim());
+          const n=findCol(h,[x=>x.includes('номер')&&x.includes('заказ'),x=>x==='№ заказа'||x==='заказ']);
+          const nm=findCol(h,[x=>x.includes('наименование'),x=>x.includes('название'),x=>x==='товар'||x.startsWith('товар ')]);
+          const a=findCol(h,[x=>x.includes('артикул'),x=>x.includes('sku'),x=>x.includes('код товара')]);
+          const q=findCol(h,[x=>x.includes('кол-во'),x=>x.includes('количество'),x=>x.includes('кол.')]);
+          if(n>=0) ci.num=n; if(nm>=0) ci.name=nm; if(a>=0) ci.art=a; if(q>=0) ci.qty=q;
+          continue;
+        }
         if(hdr<0) continue;
         const c=r.map(x=>String(x).trim());
-        const oNum=c[1],name=c[2],art=c[3],qty=Math.max(1,parseInt(c[5])||1);
+        const oNum=c[ci.num],name=c[ci.name],art=c[ci.art],qty=Math.max(1,parseInt(c[ci.qty])||1);
         if(!name&&!art) continue;
-        if(oNum&&oNum.length>3){cur={num:oNum,items:[]};parsed.push(cur);}
+        if(oNum&&oNum.length>3&&/^\d[\d\s-]*$/.test(oNum)){cur={num:oNum,items:[]};parsed.push(cur);}
         if(cur&&name){for(let q=0;q<qty;q++) cur.items.push({name,article:art,qty,copy:q+1,scanned:false});}
       }
       if(!parsed.length){showAlert('load-err','❌ Не удалось разобрать файл. Проверьте формат.');return;}
