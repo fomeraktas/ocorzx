@@ -412,6 +412,26 @@ def parse(text):
     return None
 
 
+def handle(text, chat):
+    if chat != TG_CHAT or not text:
+        return
+    if text.strip().lower().startswith(("/start", "/yardim", "/yardım", "/help")):
+        send([HELP], chat)
+        return
+    low = text.lower()
+    plats = tuple(p for p, rx in [("kaspi", r"kaspi"), ("shopify", r"shop"),
+                                  ("wb", r"\bwb\b|wildberries"), ("flip", r"flip")]
+                  if re.search(rx, low)) or ALL
+    rng = parse(text)
+    if not rng and plats != ALL:
+        td = day0(datetime.now(TZ))
+        rng = (td - timedelta(days=29), td)
+    if not rng:
+        return
+    send(["⏳ Rapor hazırlanıyor..."], chat)
+    send(report(*rng, plats), chat)
+
+
 def poll():
     base = f"https://api.telegram.org/bot{TG_TOKEN}/"
     upd = json.load(urllib.request.urlopen(base + "getUpdates?timeout=0", timeout=30)).get("result") or []
@@ -443,7 +463,9 @@ def poll():
 
 
 if __name__ == "__main__":
-    if os.environ.get("MODE") == "poll":
+    if os.environ.get("MODE") == "cmd":
+        handle(os.environ.get("CMD_TEXT", ""), str(os.environ.get("CMD_CHAT", "")))
+    elif os.environ.get("MODE") == "poll":
         poll()
     else:
         d = day0(datetime.now(TZ))
