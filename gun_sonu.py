@@ -104,10 +104,12 @@ def kaspi(d1, d2):
                 except Exception as e:
                     return ["", "🔴 <b>Kaspi</b>", f"⚠️ bağlantı yok ({html.escape(str(e))[:100]})"]
             a = b + timedelta(days=1)
-        bad = {"CANCELLED", "CANCELLING", "RETURNED", "KASPI_DELIVERY_RETURN_REQUESTED"}
+        bad = {"CANCELLED", "CANCELLING", "RETURNED", "KASPI_DELIVERY_RETURN_REQUESTED", "RETURN_ACCEPTED_BY_MERCHANT"}
         prods, total, cnt, qty = {}, 0.0, 0, 0
-        good = [oid for oid, at in orders.items() if at.get("status") not in bad]
-        print("Kaspi siparis:", len(orders), "gecerli:", len(good), flush=True)
+        # sadece tamamlanan: para geldi + musteriye teslim edildi
+        good = [oid for oid, at in orders.items() if at.get("status") == "COMPLETED"]
+        pend = [at for at in orders.values() if at.get("status") not in bad and at.get("status") != "COMPLETED"]
+        print("Kaspi siparis:", len(orders), "tamamlanan:", len(good), "devam eden:", len(pend), flush=True)
         for oid in good:
             cnt += 1
             total += float(orders[oid].get("totalPrice") or 0)
@@ -134,7 +136,11 @@ def kaspi(d1, d2):
                 qty += q
                 add(prods, off.get("name") or off.get("code"), q,
                     float(ea.get("totalPrice") or (ea.get("basePrice") or 0) * q))
-        out = block("🔴 <b>Kaspi</b>", cnt, qty, total, prods)
+        extra = ["<i>Sadece tamamlanan (ödendi + teslim edildi)</i>"]
+        if pend:
+            extra.append(f"<i>Devam eden (dahil değil): {len(pend)} sipariş / "
+                         f"{money(sum(float(a.get('totalPrice') or 0) for a in pend))} ₸</i>")
+        out = block("🔴 <b>Kaspi</b>", cnt, qty, total, prods, extra=extra)
         if errs and (not orders or "detayı" in errs[-1]):
             out.append("⚠️ " + html.escape(errs[-1])[:150])
         print("Kaspi errors:", errs)
