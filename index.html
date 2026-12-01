@@ -1290,15 +1290,38 @@ function addRef(){
   saveRef();renderRef();
 }
 
+let refList=[];
 function renderRef(){
   const entries=Object.entries(refMap);
-  const totalPairs = entries.reduce((s,[b,arts])=>s+(Array.isArray(arts)?arts.length:1),0);
-  document.getElementById('ref-cnt').textContent=totalPairs;
+  refList=[];
+  entries.reverse().forEach(([b,arts])=>(Array.isArray(arts)?arts:[arts]).forEach(a=>refList.push({a,b})));
+  document.getElementById('ref-cnt').textContent=refList.length;
   const wrap=document.getElementById('ref-wrap');
-  if(!entries.length){wrap.innerHTML='<div class="empty-st" style="padding:32px"><span class="empty-icon" style="font-size:32px;">🗄️</span><p>Справочник пуст</p></div>';return;}
-  wrap.innerHTML=`<table class="ref-tbl"><thead><tr><th>Артикул</th><th>Штрихкод</th></tr></thead><tbody>${entries.reverse().map(([b,arts])=>
-    (Array.isArray(arts)?arts:[arts]).map(a=>`<tr><td>${a}</td><td>${b}</td></tr>`).join('')
+  if(!refList.length){wrap.innerHTML='<div class="empty-st" style="padding:32px"><span class="empty-icon" style="font-size:32px;">🗄️</span><p>Справочник пуст</p></div>';return;}
+  wrap.innerHTML=`<table class="ref-tbl"><thead><tr><th>Артикул</th><th>Штрихкод</th><th style="width:110px"></th></tr></thead><tbody>${refList.map((x,i)=>
+    `<tr><td>${x.a}</td><td>${x.b}</td><td style="white-space:nowrap;text-align:right"><button class="btn btn-sm" title="Изменить" onclick="editRef(${i})">✏️</button> <button class="btn btn-sm btn-danger" title="Удалить" onclick="delRef(${i})">🗑️</button></td></tr>`
   ).join('')}</tbody></table>`;
+}
+async function removePair(a,b){
+  await sbFetch(`ref_map?barcode=eq.${encodeURIComponent(b)}&article=eq.${encodeURIComponent(a)}`,'DELETE');
+  if(refMap[b]){refMap[b]=refMap[b].filter(x=>x!==a);if(!refMap[b].length) delete refMap[b];}
+}
+async function editRef(i){
+  const x=refList[i]; if(!x) return;
+  const na=prompt('Артикул:',x.a); if(na===null) return;
+  const nb=prompt('Штрихкод:',x.b); if(nb===null) return;
+  const a=na.trim(), b=nb.trim(); if(!a||!b) return;
+  if(a===x.a&&b===x.b) return;
+  await removePair(x.a,x.b);
+  if(!refMap[b]) refMap[b]=[];
+  if(!refMap[b].includes(a)) refMap[b].push(a);
+  await saveRef(); renderRef();
+}
+async function delRef(i){
+  const x=refList[i]; if(!x) return;
+  if(!confirm(`Удалить запись?\n${x.a} — ${x.b}`)) return;
+  await removePair(x.a,x.b); renderRef();
+}
 }
 
 async function clearRef(){await sbFetch('ref_map?barcode=neq.null','DELETE');refMap={};renderRef();}
