@@ -38,6 +38,37 @@ lines = [f"📦 <b>Gün sonu — {now.strftime('%d.%m.%Y')}</b>", "",
 for n, q in sorted(prods.items(), key=lambda x: -x[1]):
     lines.append(f"• {html.escape(n)} — {q}")
 
+# ---- Flip.kz ----
+FLIP = os.environ.get("FLIP_TOKEN")
+if FLIP:
+    def fl(path):
+        req = urllib.request.Request("https://partner.flip.kz/api/v1/" + path,
+            headers={"Authorization": FLIP, "Accept": "application/json", "User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.load(r)
+    try:
+        day = now.strftime("%Y-%m-%d")
+        fprods, fcnt, page = {}, 0, 1
+        while True:
+            st = fl(f"statistics/sales?dateFrom={day}&dateTo={day}&include=items&limit=500&page={page}")
+            for r in (st.get("items") or {}).get("rows") or []:
+                if r.get("type") == "sale":
+                    c = r.get("cnt") or 1
+                    fcnt += c
+                    fprods[r.get("name", "?")] = fprods.get(r.get("name", "?"), 0) + c
+            pg = (st.get("items") or {}).get("pagination") or {}
+            if page >= int(pg.get("pages") or 1): break
+            page += 1
+        od = fl("orders?page=1&limit=100")
+        fpend = int(od["meta"][0]["pagination"][0]["total"]) if od.get("meta") else 0
+        lines += ["", "🟣 <b>Flip</b>",
+                  f"Satılan: <b>{fcnt}</b> adet",
+                  f"Bekleyen sipariş: <b>{fpend}</b>"]
+        for n, q in sorted(fprods.items(), key=lambda x: -x[1]):
+            lines.append(f"• {html.escape(n)} — {q}")
+    except Exception as e:
+        lines += ["", f"🟣 Flip: veri alınamadı ({html.escape(str(e))[:100]})"]
+
 text = "\n".join(lines)
 chunks, buf = [], ""
 for ln in lines:
