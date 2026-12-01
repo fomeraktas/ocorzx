@@ -3,6 +3,8 @@ from datetime import datetime, timedelta, timezone
 
 TG_TOKEN = os.environ["TELEGRAM_TOKEN"]
 TG_CHAT = str(os.environ["TELEGRAM_CHAT_ID"])
+GROUPS = ["-5390449716"]  # Orzax rapor grubu
+ALLOWED = {TG_CHAT, *GROUPS}
 KASPI = os.environ.get("KASPI_TOKEN")
 FLIP = os.environ.get("FLIP_TOKEN")
 WB = os.environ.get("WB_TOKEN")
@@ -520,18 +522,24 @@ def send_doc(content, filename, chat, caption=""):
 
 
 def deliver(d1, d2, plats=ALL, chat=TG_CHAT):
+    chats = chat if isinstance(chat, (list, tuple)) else [chat]
     lines = report(d1, d2, plats)
-    send(lines, chat)
     title = d1.strftime("%d.%m.%Y") if d1.date() == d2.date() else \
         f"{d1.strftime('%d.%m.%Y')} – {d2.strftime('%d.%m.%Y')}"
     notes = [re.sub(r"<[^>]+>", "", x).strip() for x in lines
              if re.search(r"alınamadı|yapılamadı|⚠️", x)]
-    try:
-        fn = "rapor_" + d1.strftime("%Y%m%d") + ("" if d1.date() == d2.date() else "_" + d2.strftime("%Y%m%d")) + ".html"
-        send_doc(build_html(title, notes), fn, chat, "📄 Detaylı rapor (dokun → tarayıcıda aç)")
-    except Exception as ex:
-        print("HTML gonderilemedi:", ex)
-        send([f"⚠️ HTML rapor gönderilemedi: {html.escape(str(ex))[:150]}"], chat)
+    doc = build_html(title, notes)
+    fn = "rapor_" + d1.strftime("%Y%m%d") + ("" if d1.date() == d2.date() else "_" + d2.strftime("%Y%m%d")) + ".html"
+    for c in chats:
+        try:
+            send(lines, c)
+            send_doc(doc, fn, c, "📄 Detaylı rapor (dokun → tarayıcıda aç)")
+        except Exception as ex:
+            print("gonderilemedi", c, ex)
+            try:
+                send([f"⚠️ HTML rapor gönderilemedi: {html.escape(str(ex))[:150]}"], c)
+            except Exception:
+                pass
 
 
 def send(lines, chat=TG_CHAT):
@@ -690,8 +698,9 @@ def parse(text):
 
 
 def handle(text, chat):
-    if chat != TG_CHAT or not text:
+    if chat not in ALLOWED or not text:
         return
+    text = re.sub(r"@\w+", "", text).strip()
     if text.strip().lower().startswith(("/start", "/yardim", "/yardım", "/help")):
         send([HELP], chat)
         return
@@ -750,4 +759,4 @@ if __name__ == "__main__":
         poll()
     else:
         d = day0(datetime.now(TZ))
-        deliver(d, d)
+        deliver(d, d, chat=[TG_CHAT, *GROUPS])
