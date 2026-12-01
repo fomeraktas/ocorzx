@@ -1,0 +1,18 @@
+name: Telegram webhook kur
+on:
+  workflow_dispatch:
+jobs:
+  kur:
+    runs-on: ubuntu-latest
+    steps:
+      - name: setWebhook
+        env:
+          TG: ${{ secrets.TG_BOT_TOKEN }}
+          SEC: ${{ secrets.TG_WEBHOOK_SECRET }}
+        run: |
+          curl -s "https://api.telegram.org/bot${TG}/setWebhook" \
+            --data-urlencode "url=https://mcepwpnslnopprsxsqqk.supabase.co/functions/v1/tg-rapor" \
+            --data-urlencode "secret_token=${SEC}" \
+            --data-urlencode 'allowed_updates=["message"]'
+          echo
+          curl -s "https://api.telegram.org/bot${TG}/getWebhookInfo" | sed 's/"url":"[^"]*"/"url":"…"/'
