@@ -104,12 +104,28 @@ def kaspi(d1, d2):
             a = b + timedelta(days=1)
         bad = {"CANCELLED", "CANCELLING", "RETURNED", "KASPI_DELIVERY_RETURN_REQUESTED"}
         prods, total, cnt, qty = {}, 0.0, 0, 0
-        for oid, at in orders.items():
-            if at.get("status") in bad:
-                continue
+        good = [oid for oid, at in orders.items() if at.get("status") not in bad]
+        print("Kaspi siparis:", len(orders), "gecerli:", len(good), flush=True)
+        for oid in good:
             cnt += 1
-            total += float(at.get("totalPrice") or 0)
-            for e in get(base + f"orders/{oid}/entries", h, timeout=20).get("data") or []:
+            total += float(orders[oid].get("totalPrice") or 0)
+
+        def ent(oid):
+            for i in range(3):
+                try:
+                    return get(base + f"orders/{oid}/entries", h, timeout=20).get("data") or []
+                except Exception:
+                    time.sleep(1 + i)
+            return None
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(12) as ex:
+            res = list(ex.map(ent, good))
+        miss = sum(1 for r in res if r is None)
+        print("Kaspi entries bitti, eksik:", miss, flush=True)
+        if miss:
+            errs.append(f"{miss} siparişin ürün detayı alınamadı")
+        for es in res:
+            for e in es or []:
                 ea = e.get("attributes") or {}
                 off = ea.get("offer") or {}
                 q = int(ea.get("quantity") or 1)
@@ -117,8 +133,8 @@ def kaspi(d1, d2):
                 add(prods, off.get("name") or off.get("code"), q,
                     float(ea.get("totalPrice") or (ea.get("basePrice") or 0) * q))
         out = block("🔴 <b>Kaspi</b>", cnt, qty, total, prods)
-        if errs and not orders:
-            out.append("⚠️ " + html.escape(errs[0])[:150])
+        if errs and (not orders or "detayı" in errs[-1]):
+            out.append("⚠️ " + html.escape(errs[-1])[:150])
         print("Kaspi errors:", errs)
         return out
     except Exception as e:
@@ -385,12 +401,16 @@ def report(d1, d2, plats=ALL):
     DATA.clear()
     lines = [f"📊 <b>Satış raporu — {title}</b>"]
     if "kaspi" in plats:
+        print("> kaspi", flush=True)
         lines += kaspi(d1, d2)
     if "shopify" in plats:
+        print("> shopify", flush=True)
         lines += shopify(d1, d2)
     if "wb" in plats:
+        print("> wb", flush=True)
         lines += wildberries(d1, d2)
     if "flip" in plats:
+        print("> flip", flush=True)
         lines += flip(d1, d2, today)
     return lines
 
