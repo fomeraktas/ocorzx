@@ -21,7 +21,11 @@ def get(url, headers, timeout=60, data=None, retry429=False):
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", "ignore")[:200]
+        body = e.read().decode("utf-8", "ignore")
+        if "<" in body[:50]:
+            body = re.sub(r"(?s)<(script|style|head).*?</\1>", " ", body)
+            body = re.sub(r"<[^>]+>", " ", body)
+        body = re.sub(r"\s+", " ", body).strip()[:300]
         if e.code == 429 and retry429:
             time.sleep(65)
             return get(url, headers, timeout, data, False)
@@ -197,7 +201,7 @@ def wildberries(d1, d2):
         extra = [f"İptal: {canc}"] if canc else []
         return block("🟪 <b>Wildberries</b>", qty, qty, total, prods, cur="", extra=extra)
     except Exception as e:
-        return ["", f"🟪 Wildberries: veri alınamadı ({html.escape(str(e))[:100]})"]
+        return ["", f"🟪 Wildberries: veri alınamadı ({html.escape(str(e))[:300]})"]
 
 
 # ---------------- SHOPIFY ----------------
