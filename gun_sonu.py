@@ -38,33 +38,100 @@ lines = [f"📦 <b>Gün sonu — {now.strftime('%d.%m.%Y')}</b>", "",
 for n, q in sorted(prods.items(), key=lambda x: -x[1]):
     lines.append(f"• {html.escape(n)} — {q}")
 
+# ---- Kaspi ----
+KASPI = os.environ.get("KASPI_TOKEN")
+if KASPI:
+    def kp(url):
+        req = urllib.request.Request(url, headers={"X-Auth-Token": KASPI,
+            "Content-Type": "application/vnd.api+json", "Accept": "application/vnd.api+json",
+            "User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.load(r)
+    try:
+        base = "https://kaspi.kz/shop/api/v2/"
+        ms1 = int(start.timestamp() * 1000)
+        ms2 = int(now.timestamp() * 1000)
+        orders, errs = {}, []
+        for stt in ["NEW", "SIGN_REQUIRED", "PICKUP", "DELIVERY", "KASPI_DELIVERY", "ARCHIVE"]:
+            page = 0
+            try:
+                while True:
+                    d = kp(base + f"orders?page[number]={page}&page[size]=100&filter[orders][state]={stt}"
+                           f"&filter[orders][creationDate][$ge]={ms1}&filter[orders][creationDate][$le]={ms2}")
+                    for o in d.get("data") or []:
+                        orders[o["id"]] = o.get("attributes") or {}
+                    if page + 1 >= int((d.get("meta") or {}).get("pageCount") or 1): break
+                    page += 1
+            except Exception as e:
+                errs.append(f"{stt}: {e}")
+        bad = {"CANCELLED", "CANCELLING", "RETURNED", "KASPI_DELIVERY_RETURN_REQUESTED"}
+        kprods, ksum, kcnt = {}, 0, 0
+        for oid, a in orders.items():
+            if a.get("status") in bad: continue
+            kcnt += 1
+            ksum += a.get("totalPrice") or 0
+            for e in kp(base + f"orders/{oid}/entries").get("data") or []:
+                ea = e.get("attributes") or {}
+                off = ea.get("offer") or {}
+                n = off.get("name") or ea.get("name") or off.get("code") or "?"
+                kprods[n] = kprods.get(n, 0) + int(ea.get("quantity") or 1)
+        lines += ["", "🔴 <b>Kaspi</b>",
+                  f"Bugün gelen sipariş: <b>{kcnt}</b>",
+                  f"Ürün: <b>{sum(kprods.values())}</b> adet | Tutar: <b>{int(ksum):,}</b> ₸".replace(",", " ")]
+        for n, q in sorted(kprods.items(), key=lambda x: -x[1]):
+            lines.append(f"• {html.escape(n)} — {q}")
+        if errs and not orders:
+            lines.append("⚠️ " + html.escape(errs[0])[:150])
+        print("Kaspi errors:", errs)
+    except Exception as e:
+        lines += ["", f"🔴 Kaspi: veri alınamadı ({html.escape(str(e))[:100]})"]
+
 # ---- Flip.kz ----
 FLIP = os.environ.get("FLIP_TOKEN")
 if FLIP:
     def fl(path):
         req = urllib.request.Request("https://partner.flip.kz/api/v1/" + path,
             headers={"Authorization": FLIP, "Accept": "application/json", "User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with urllib.request.urlopen(req, timeout=60) as r:
             return json.load(r)
+    def sales(d1, d2):
+        rows, page = [], 1
+        while True:
+            st = fl(f"statistics/sales?dateFrom={d1}&dateTo={d2}&include=items&limit=500&page={page}")
+            it = st.get("items") or {}
+            rows += it.get("rows") or []
+            if page >= int((it.get("pagination") or {}).get("pages") or 1): break
+            page += 1
+        return rows
     try:
         day = now.strftime("%Y-%m-%d")
-        fprods, fcnt, page = {}, 0, 1
+        # kod -> urun adi (son 1 yilin Flip satislarindan)
+        names = {}
+        for r in sales((now - timedelta(days=365)).strftime("%Y-%m-%d"), day):
+            for c in str(r.get("supplierCodes") or "").replace(";", ",").split(","):
+                if c.strip(): names[c.strip()] = r.get("name")
+        # bugun satilanlar
+        fsold = {}
+        for r in sales(day, day):
+            if r.get("type") == "sale":
+                fsold[r.get("name", "?")] = fsold.get(r.get("name", "?"), 0) + (r.get("cnt") or 1)
+        # bekleyen siparisler
+        fpend, page = {}, 1
         while True:
-            st = fl(f"statistics/sales?dateFrom={day}&dateTo={day}&include=items&limit=500&page={page}")
-            for r in (st.get("items") or {}).get("rows") or []:
-                if r.get("type") == "sale":
-                    c = r.get("cnt") or 1
-                    fcnt += c
-                    fprods[r.get("name", "?")] = fprods.get(r.get("name", "?"), 0) + c
-            pg = (st.get("items") or {}).get("pagination") or {}
+            od = fl(f"orders?page={page}&limit=100")
+            for g in od.get("data") or []:
+                for it in g.get("items") or []:
+                    codes = it.get("partnerCodes") or []
+                    n = next((names[c] for c in codes if c in names), None) or (", ".join(codes) or str(it.get("produceId")))
+                    fpend[n] = fpend.get(n, 0) + 1
+            pg = od["meta"][0]["pagination"][0] if od.get("meta") else {}
             if page >= int(pg.get("pages") or 1): break
             page += 1
-        od = fl("orders?page=1&limit=100")
-        fpend = int(od["meta"][0]["pagination"][0]["total"]) if od.get("meta") else 0
-        lines += ["", "🟣 <b>Flip</b>",
-                  f"Satılan: <b>{fcnt}</b> adet",
-                  f"Bekleyen sipariş: <b>{fpend}</b>"]
-        for n, q in sorted(fprods.items(), key=lambda x: -x[1]):
+        lines += ["", "🟣 <b>Flip</b>", f"Bekleyen: <b>{sum(fpend.values())}</b> adet"]
+        for n, q in sorted(fpend.items(), key=lambda x: -x[1]):
+            lines.append(f"• {html.escape(n)} — {q}")
+        lines.append(f"Bugün teslim edilen: <b>{sum(fsold.values())}</b> adet")
+        for n, q in sorted(fsold.items(), key=lambda x: -x[1]):
             lines.append(f"• {html.escape(n)} — {q}")
     except Exception as e:
         lines += ["", f"🟣 Flip: veri alınamadı ({html.escape(str(e))[:100]})"]
