@@ -27,8 +27,13 @@ def get(url, headers, timeout=60, data=None, retry429=False):
             body = re.sub(r"<[^>]+>", " ", body)
         body = re.sub(r"\s+", " ", body).strip()[:300]
         if e.code == 429 and retry429:
-            time.sleep(65)
-            return get(url, headers, timeout, data, False)
+            try:
+                wait = int(float(e.headers.get("X-RateLimit-Retry") or e.headers.get("Retry-After") or 65))
+            except Exception:
+                wait = 65
+            print("429, bekleniyor:", wait, "sn")
+            time.sleep(min(max(wait, 5), 180) + 2)
+            return get(url, headers, timeout, data, retry429 - 1 if retry429 is not True else 2)
         raise HTTPErr(f"HTTP {e.code}: {body}")
 
 
