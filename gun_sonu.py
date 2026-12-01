@@ -316,11 +316,14 @@ def shopify(d1, d2):
     try:
         q = """query($c:String,$q:String){orders(first:100,after:$c,query:$q){
           pageInfo{hasNextPage endCursor}
-          nodes{cancelledAt currentTotalPriceSet{shopMoney{amount}}
-            lineItems(first:50){nodes{name quantity
+          nodes{cancelledAt displayFinancialStatus
+            currentTotalPriceSet{shopMoney{amount}}
+            currentShippingPriceSet{shopMoney{amount}}
+            lineItems(first:50){nodes{name quantity currentQuantity
               discountedTotalSet{shopMoney{amount}}}}}}}"""
         qs = f"created_at:>={d1.isoformat()} created_at:<{(d2 + timedelta(days=1)).isoformat()}"
-        prods, total, cnt, qty, cursor = {}, 0.0, 0, 0, None
+        prods, total, ship, cnt, qty, cursor = {}, 0.0, 0.0, 0, 0, None
+        bek_n, bek_t = 0, 0.0
         while True:
             body = json.dumps({"query": q, "variables": {"c": cursor, "q": qs}}).encode()
             res = get("https://orzax-kz.myshopify.com/admin/api/2025-01/graphql.json",
@@ -329,16 +332,35 @@ def shopify(d1, d2):
             for o in od["nodes"]:
                 if o.get("cancelledAt"):
                     continue
+                st = o.get("displayFinancialStatus") or ""
+                tutar = float(o["currentTotalPriceSet"]["shopMoney"]["amount"])
+                if st in ("PENDING", "AUTHORIZED", "PARTIALLY_PAID"):
+                    bek_n += 1
+                    bek_t += tutar
+                    continue
+                if st not in ("PAID", "PARTIALLY_REFUNDED") or tutar <= 0:
+                    continue
                 cnt += 1
-                total += float(o["currentTotalPriceSet"]["shopMoney"]["amount"])
+                total += tutar
+                ship += float(((o.get("currentShippingPriceSet") or {}).get("shopMoney") or {}).get("amount") or 0)
                 for li in o["lineItems"]["nodes"]:
-                    qty += li["quantity"]
-                    add(prods, li["name"], li["quantity"],
-                        float(((li.get("discountedTotalSet") or {}).get("shopMoney") or {}).get("amount") or 0))
+                    cq = li.get("currentQuantity")
+                    if cq is None:
+                        cq = li["quantity"]
+                    if cq <= 0:
+                        continue
+                    lt = float(((li.get("discountedTotalSet") or {}).get("shopMoney") or {}).get("amount") or 0)
+                    if li["quantity"]:
+                        lt = lt * cq / li["quantity"]
+                    qty += cq
+                    add(prods, li["name"], cq, lt)
             if not od["pageInfo"]["hasNextPage"]:
                 break
             cursor = od["pageInfo"]["endCursor"]
-        return block("🟢 <b>Shopify (orzax.kz)</b>", cnt, qty, total, prods)
+        extra = [f"Kargo hariç net: <b>{money(total - ship)}</b> ₸ (kargo {money(ship)} ₸)"]
+        if bek_n:
+            extra.append(f"<i>Ödeme bekleyen (dahil değil): {bek_n} sipariş / {money(bek_t)} ₸</i>")
+        return block("🟢 <b>Shopify (orzax.kz) — ödenmiş</b>", cnt, qty, total, prods, extra=extra)
     except Exception as e:
         return ["", f"🟢 Shopify: veri alınamadı ({html.escape(str(e))[:100]})"]
 
