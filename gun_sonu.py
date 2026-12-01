@@ -44,14 +44,23 @@ def money(x):
     return f"{int(round(x)):,}".replace(",", " ")
 
 
+DATA = []  # html rapor icin platform bloklari
+
+
 def block(title, cnt, qty, total, prods, cur="₸", extra=None):
+    DATA.append({"plat": re.sub(r"<[^>]+>", "", title).strip(), "cnt": cnt, "qty": qty,
+                 "total": total, "cur": cur, "prods": {k: list(v) for k, v in prods.items()},
+                 "extra": [re.sub(r"<[^>]+>", "", x) for x in (extra or [])]})
     out = ["", f"{title}",
            f"Sipariş: <b>{cnt}</b> | Ürün: <b>{qty}</b> adet",
            f"Tutar: <b>{money(total)}</b> {cur}"]
     if extra:
         out += extra
-    for n, (q, s) in sorted(prods.items(), key=lambda x: -x[1][0]):
+    top = sorted(prods.items(), key=lambda x: -x[1][0])
+    for n, (q, s) in top[:5]:
         out.append(f"• {html.escape(str(n))} — {q} ad. / {money(s)} {cur}")
+    if len(top) > 5:
+        out.append(f"… +{len(top) - 5} ürün (tamamı HTML raporda)")
     return out
 
 
@@ -373,6 +382,7 @@ def report(d1, d2, plats=ALL):
     today = d1.date() == d2.date() == datetime.now(TZ).date()
     title = d1.strftime("%d.%m.%Y") if d1.date() == d2.date() else \
         f"{d1.strftime('%d.%m.%Y')} – {d2.strftime('%d.%m.%Y')}"
+    DATA.clear()
     lines = [f"📊 <b>Satış raporu — {title}</b>"]
     if "kaspi" in plats:
         lines += kaspi(d1, d2)
@@ -383,6 +393,104 @@ def report(d1, d2, plats=ALL):
     if "flip" in plats:
         lines += flip(d1, d2, today)
     return lines
+
+# ---------------- HTML RAPOR ----------------
+def _key(n):
+    k = str(n or "?").lower().replace("ё", "е").replace("®", "")
+    k = re.sub(r"\borzax\b|\bорзакс\b", " ", k)
+    k = re.sub(r"[^\w]+", " ", k)
+    return re.sub(r"\s+", " ", k).strip() or "?"
+
+
+def build_html(title, notes):
+    e = html.escape
+    css = """body{margin:0;font-family:-apple-system,Segoe UI,Roboto,sans-serif;background:#f5f6f8;color:#1f2430}
+.w{max-width:960px;margin:auto;padding:20px 14px}h1{margin:0;font-size:22px}.s{color:#6b7280;margin:4px 0 16px}
+.k{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.c{background:#fff;border-radius:12px;padding:12px 14px;box-shadow:0 1px 2px #0001}
+.c small{color:#6b7280}.c b{display:block;font-size:20px;margin-top:4px}.g b{color:#16a34a}
+.p{background:#fff;border-radius:12px;padding:14px;margin-top:14px;box-shadow:0 1px 2px #0001;overflow-x:auto}
+h2{font-size:17px;margin:0 0 10px}.m{color:#6b7280;font-size:13px;margin:-4px 0 10px}
+table{width:100%;border-collapse:collapse;font-size:14px}th{text-align:left;color:#6b7280;font-weight:600;border-bottom:2px solid #e5e7eb;padding:6px 4px;white-space:nowrap}
+td{padding:6px 4px;border-bottom:1px solid #eef0f3}td.n,th.n{text-align:right;white-space:nowrap}td.n{font-variant-numeric:tabular-nums}
+tr.t td{font-weight:700;border-top:2px solid #e5e7eb;background:#f9fafb}.bar i{display:block;height:8px;background:#16a34a;border-radius:4px;min-width:2px}
+.x{color:#6b7280;font-size:13px}.err{color:#b91c1c;font-size:13px}"""
+    out = [f"<!DOCTYPE html><html lang='tr'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+           f"<title>Satış raporu {e(title)}</title><style>{css}</style></head><body><div class='w'>",
+           f"<h1>📊 Satış raporu</h1><div class='s'>{e(title)} · Shopify sadece ödenmiş</div>"]
+    tl = sum(d["total"] for d in DATA if d["cur"] == "₸")
+    out.append("<div class='k'>" + f"<div class='c g'><small>Toplam (₸)</small><b>{money(tl)} ₸</b></div>"
+               + f"<div class='c'><small>Sipariş</small><b>{sum(d['cnt'] for d in DATA)}</b></div>"
+               + f"<div class='c'><small>Ürün</small><b>{sum(d['qty'] for d in DATA)} adet</b></div>"
+               + "".join(f"<div class='c'><small>{e(d['plat'])}</small><b>{money(d['total'])} {e(d['cur'])}</b></div>" for d in DATA)
+               + "</div>")
+    for n in notes:
+        out.append(f"<div class='err'>⚠️ {e(n)}</div>")
+    for d in DATA:
+        rows = sorted(d["prods"].items(), key=lambda x: -x[1][0])
+        mx = max([q for _, (q, _) in rows] or [1]) or 1
+        out.append(f"<div class='p'><h2>{e(d['plat'])}</h2><div class='m'>Sipariş {d['cnt']} · Ürün {d['qty']} adet · "
+                   f"Tutar {money(d['total'])} {e(d['cur'])}</div>")
+        for x in d["extra"]:
+            out.append(f"<div class='x'>{e(x)}</div>")
+        out.append("<table><tr><th>Ürün</th><th></th><th class='n'>Adet</th><th class='n'>Tutar</th></tr>")
+        for n, (q, s) in rows:
+            out.append(f"<tr><td>{e(str(n))}</td><td class='bar' style='width:22%'><i style='width:{q / mx * 100:.0f}%'></i></td>"
+                       f"<td class='n'>{q}</td><td class='n'>{money(s)} {e(d['cur'])}</td></tr>")
+        out.append(f"<tr class='t'><td>Toplam</td><td></td><td class='n'>{sum(q for _, (q, _) in rows)}</td>"
+                   f"<td class='n'>{money(sum(s for _, (_, s) in rows))} {e(d['cur'])}</td></tr></table></div>")
+    if DATA:
+        plats = [d["plat"] for d in DATA]
+        piv = {}
+        for d in DATA:
+            for n, (q, s) in d["prods"].items():
+                r = piv.setdefault(_key(n), {"names": {}, "q": {}, "s": 0.0, "ox": 0.0})
+                r["names"][n] = r["names"].get(n, 0) + q
+                r["q"][d["plat"]] = r["q"].get(d["plat"], 0) + q
+                if d["cur"] == "₸":
+                    r["s"] += s
+                else:
+                    r["ox"] += s
+        rows = sorted(piv.values(), key=lambda r: -sum(r["q"].values()))
+        out.append("<div class='p'><h2>Toplam — tüm marketplace'ler (pivot)</h2>"
+                   "<div class='m'>Aynı isimdeki ürünler birleştirildi. Tutar sütunu sadece ₸ platformların toplamı.</div>"
+                   "<table><tr><th>Ürün</th>" + "".join(f"<th class='n'>{e(p.split(' (')[0].split(' —')[0])}</th>" for p in plats)
+                   + "<th class='n'>Toplam adet</th><th class='n'>Tutar ₸</th></tr>")
+        for r in rows:
+            nm = max(r["names"].items(), key=lambda x: x[1])[0]
+            out.append(f"<tr><td>{e(str(nm))}</td>" + "".join(f"<td class='n'>{r['q'].get(p, '') or ''}</td>" for p in plats)
+                       + f"<td class='n'><b>{sum(r['q'].values())}</b></td><td class='n'>{money(r['s'])}</td></tr>")
+        out.append("<tr class='t'><td>TOPLAM</td>" + "".join(f"<td class='n'>{sum(r['q'].get(p, 0) for r in rows)}</td>" for p in plats)
+                   + f"<td class='n'>{sum(sum(r['q'].values()) for r in rows)}</td><td class='n'>{money(sum(r['s'] for r in rows))}</td></tr></table></div>")
+    out.append(f"<div class='x' style='margin-top:12px'>Oluşturuldu: {datetime.now(TZ).strftime('%d.%m.%Y %H:%M')}</div></div></body></html>")
+    return "\n".join(out)
+
+
+def send_doc(content, filename, chat, caption=""):
+    bnd = "----orzax" + str(int(time.time() * 1000))
+    parts = []
+    for k, v in (("chat_id", chat), ("caption", caption)):
+        parts.append(f"--{bnd}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode())
+    parts.append(f"--{bnd}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"{filename}\"\r\n"
+                 f"Content-Type: text/html; charset=utf-8\r\n\r\n".encode() + content.encode("utf-8") + b"\r\n")
+    parts.append(f"--{bnd}--\r\n".encode())
+    req = urllib.request.Request(f"https://api.telegram.org/bot{TG_TOKEN}/sendDocument", data=b"".join(parts),
+                                 headers={"Content-Type": f"multipart/form-data; boundary={bnd}"})
+    urllib.request.urlopen(req, timeout=60)
+
+
+def deliver(d1, d2, plats=ALL, chat=TG_CHAT):
+    lines = report(d1, d2, plats)
+    send(lines, chat)
+    title = d1.strftime("%d.%m.%Y") if d1.date() == d2.date() else \
+        f"{d1.strftime('%d.%m.%Y')} – {d2.strftime('%d.%m.%Y')}"
+    notes = [re.sub(r"<[^>]+>", "", x).strip() for x in lines
+             if re.search(r"alınamadı|yapılamadı|⚠️", x)]
+    try:
+        fn = "rapor_" + d1.strftime("%Y%m%d") + ("" if d1.date() == d2.date() else "_" + d2.strftime("%Y%m%d")) + ".html"
+        send_doc(build_html(title, notes), fn, chat, "📄 Detaylı rapor (dokun → tarayıcıda aç)")
+    except Exception as ex:
+        print("HTML gonderilemedi:", ex)
+        send([f"⚠️ HTML rapor gönderilemedi: {html.escape(str(ex))[:150]}"], chat)
 
 
 def send(lines, chat=TG_CHAT):
@@ -451,7 +559,7 @@ def handle(text, chat):
     if not rng:
         return
     send(["⏳ Rapor hazırlanıyor..."], chat)
-    send(report(*rng, plats), chat)
+    deliver(*rng, plats, chat)
 
 
 def poll():
@@ -491,4 +599,4 @@ if __name__ == "__main__":
         poll()
     else:
         d = day0(datetime.now(TZ))
-        send(report(d, d))
+        deliver(d, d)
