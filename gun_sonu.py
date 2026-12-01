@@ -11,10 +11,21 @@ TZ = timezone(timedelta(hours=5))  # Almaty
 UA = "Mozilla/5.0"
 
 
-def get(url, headers, timeout=60, data=None):
+class HTTPErr(Exception):
+    pass
+
+
+def get(url, headers, timeout=60, data=None, retry429=False):
     req = urllib.request.Request(url, data=data, headers={"User-Agent": UA, **headers})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.load(r)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "ignore")[:200]
+        if e.code == 429 and retry429:
+            time.sleep(65)
+            return get(url, headers, timeout, data, False)
+        raise HTTPErr(f"HTTP {e.code}: {body}")
 
 
 def money(x):
@@ -65,7 +76,7 @@ def kaspi(d1, d2):
                         if page + 1 >= int((d.get("meta") or {}).get("pageCount") or 1):
                             break
                         page += 1
-                except urllib.error.HTTPError as e:
+                except HTTPErr as e:
                     errs.append(f"{stt}: {e}")
                 except Exception as e:
                     return ["", "🔴 <b>Kaspi</b>", f"⚠️ bağlantı yok ({html.escape(str(e))[:100]})"]
@@ -162,9 +173,9 @@ def wildberries(d1, d2):
         h = {"Authorization": WB, "Accept": "application/json"}
         url = "https://statistics-api.wildberries.ru/api/v1/supplier/orders?dateFrom="
         if d1.date() == d2.date():
-            rows = get(url + d1.strftime("%Y-%m-%d") + "&flag=1", h) or []
+            rows = get(url + d1.strftime("%Y-%m-%d") + "&flag=1", h, retry429=True) or []
         else:
-            rows = get(url + d1.strftime("%Y-%m-%d"), h) or []
+            rows = get(url + d1.strftime("%Y-%m-%d"), h, retry429=True) or []
         a, b = d1.strftime("%Y-%m-%d"), d2.strftime("%Y-%m-%d")
         seen, prods, total, qty, canc = set(), {}, 0.0, 0, 0
         for o in rows:
@@ -198,7 +209,7 @@ def shopify(d1, d2):
                                      "client_id": SH_ID, "client_secret": SH_SEC}).encode()
         tok = get("https://orzax-kz.myshopify.com/admin/oauth/access_token", {}, 30, tb)["access_token"]
     except Exception as e:
-        return ["", f"🟢 Shopify: giriş yapılamadı ({html.escape(str(e))[:100]})"]
+        return ["", f"🟢 Shopify: giriş yapılamadı ({html.escape(str(e))[:250]})"]
     try:
         q = """query($c:String,$q:String){orders(first:100,after:$c,query:$q){
           pageInfo{hasNextPage endCursor}
