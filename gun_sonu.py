@@ -1,157 +1,319 @@
-import html, json, os, urllib.request, urllib.parse, urllib.error
+import html, json, os, re, sys, time, urllib.request, urllib.parse, urllib.error
 from datetime import datetime, timedelta, timezone
 
-SB_URL = "https://mcepwpnslnopprsxsqqk.supabase.co"
-SB_KEY = os.environ["SB_KEY"]
 TG_TOKEN = os.environ["TELEGRAM_TOKEN"]
-TG_CHAT = os.environ["TELEGRAM_CHAT_ID"]
+TG_CHAT = str(os.environ["TELEGRAM_CHAT_ID"])
+KASPI = os.environ.get("KASPI_TOKEN")
+FLIP = os.environ.get("FLIP_TOKEN")
+WB = os.environ.get("WB_TOKEN")
+SH_ID, SH_SEC = os.environ.get("SHOPIFY_CLIENT_ID"), os.environ.get("SHOPIFY_CLIENT_SECRET")
 TZ = timezone(timedelta(hours=5))  # Almaty
+UA = "Mozilla/5.0"
 
-def sb(path):
-    req = urllib.request.Request(SB_URL + "/rest/v1/" + path,
-        headers={"apikey": SB_KEY, "Authorization": "Bearer " + SB_KEY})
-    with urllib.request.urlopen(req, timeout=30) as r:
+
+def get(url, headers, timeout=60, data=None):
+    req = urllib.request.Request(url, data=data, headers={"User-Agent": UA, **headers})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.load(r)
 
-now = datetime.now(TZ)
-start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-start_utc = start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-hist = sb("history?select=order_num,total_items,secs,user_name,ts,item_details"
-          f"&ts=gte.{start_utc}&order=ts.asc&limit=10000")
-ordr = sb("orders?select=data,updated_at&order=updated_at.desc&limit=1")
-cur = (ordr[0].get("data") if ordr else None) or []
+def money(x):
+    return f"{int(round(x)):,}".replace(",", " ")
 
-prods = {}
-items = 0
-for h in hist:
-    items += h.get("total_items") or 0
-    for it in h.get("item_details") or []:
-        n = it.get("name", "?")
-        prods[n] = prods.get(n, 0) + (it.get("qty") or 1)
-pending = [o for o in cur if not all(i.get("scanned") for i in o.get("items", []))]
 
-lines = [f"📦 <b>Gün sonu — {now.strftime('%d.%m.%Y')}</b>", "",
-         f"Toplam sipariş: <b>{len(hist) + len(pending)}</b>",
-         f"Hazırlanan: <b>{len(hist)}</b>",
-         f"Toplam ürün: <b>{items}</b> adet", ""]
-for n, q in sorted(prods.items(), key=lambda x: -x[1]):
-    lines.append(f"• {html.escape(n)} — {q}")
+def block(title, cnt, qty, total, prods, cur="₸", extra=None):
+    out = ["", f"{title}",
+           f"Sipariş: <b>{cnt}</b> | Ürün: <b>{qty}</b> adet",
+           f"Tutar: <b>{money(total)}</b> {cur}"]
+    if extra:
+        out += extra
+    for n, (q, s) in sorted(prods.items(), key=lambda x: -x[1][0]):
+        out.append(f"• {html.escape(str(n))} — {q} ad. / {money(s)} {cur}")
+    return out
 
-# ---- Kaspi ----
-KASPI = os.environ.get("KASPI_TOKEN")
-if KASPI:
-    def kp(url):
-        req = urllib.request.Request(url, headers={"X-Auth-Token": KASPI,
-            "Content-Type": "application/vnd.api+json", "Accept": "application/vnd.api+json",
-            "User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=20) as r:
-            return json.load(r)
+
+def add(prods, name, q, s):
+    a = prods.setdefault(name or "?", [0, 0.0])
+    a[0] += q
+    a[1] += s
+
+
+# ---------------- KASPI ----------------
+def kaspi(d1, d2):
+    if not KASPI:
+        return []
+    h = {"X-Auth-Token": KASPI, "Content-Type": "application/vnd.api+json",
+         "Accept": "application/vnd.api+json"}
+    base = "https://kaspi.kz/shop/api/v2/"
     try:
-        base = "https://kaspi.kz/shop/api/v2/"
-        ms1 = int(start.timestamp() * 1000)
-        ms2 = int(now.timestamp() * 1000)
         orders, errs = {}, []
-        for stt in ["NEW", "SIGN_REQUIRED", "PICKUP", "DELIVERY", "KASPI_DELIVERY", "ARCHIVE"]:
-            page = 0
-            try:
-                while True:
-                    d = kp(base + f"orders?page[number]={page}&page[size]=100&filter[orders][state]={stt}"
-                           f"&filter[orders][creationDate][$ge]={ms1}&filter[orders][creationDate][$le]={ms2}")
-                    for o in d.get("data") or []:
-                        orders[o["id"]] = o.get("attributes") or {}
-                    if page + 1 >= int((d.get("meta") or {}).get("pageCount") or 1): break
-                    page += 1
-            except urllib.error.HTTPError as e:
-                errs.append(f"{stt}: {e}")
-            except Exception as e:
-                errs.append(f"{stt}: bağlantı yok ({e})")
-                break
+        # Kaspi tarih filtresi max 14 gun -> parcala
+        a = d1
+        while a <= d2:
+            b = min(a + timedelta(days=13), d2)
+            ms1 = int(a.timestamp() * 1000)
+            ms2 = int((b + timedelta(days=1)).timestamp() * 1000) - 1
+            for stt in ["NEW", "SIGN_REQUIRED", "PICKUP", "DELIVERY", "KASPI_DELIVERY", "ARCHIVE"]:
+                page = 0
+                try:
+                    while True:
+                        d = get(base + f"orders?page[number]={page}&page[size]=100&filter[orders][state]={stt}"
+                                f"&filter[orders][creationDate][$ge]={ms1}&filter[orders][creationDate][$le]={ms2}",
+                                h, timeout=20)
+                        for o in d.get("data") or []:
+                            orders[o["id"]] = o.get("attributes") or {}
+                        if page + 1 >= int((d.get("meta") or {}).get("pageCount") or 1):
+                            break
+                        page += 1
+                except urllib.error.HTTPError as e:
+                    errs.append(f"{stt}: {e}")
+                except Exception as e:
+                    return ["", "🔴 <b>Kaspi</b>", f"⚠️ bağlantı yok ({html.escape(str(e))[:100]})"]
+            a = b + timedelta(days=1)
         bad = {"CANCELLED", "CANCELLING", "RETURNED", "KASPI_DELIVERY_RETURN_REQUESTED"}
-        kprods, ksum, kcnt = {}, 0, 0
-        for oid, a in orders.items():
-            if a.get("status") in bad: continue
-            kcnt += 1
-            ksum += a.get("totalPrice") or 0
-            for e in kp(base + f"orders/{oid}/entries").get("data") or []:
+        prods, total, cnt, qty = {}, 0.0, 0, 0
+        for oid, at in orders.items():
+            if at.get("status") in bad:
+                continue
+            cnt += 1
+            total += float(at.get("totalPrice") or 0)
+            for e in get(base + f"orders/{oid}/entries", h, timeout=20).get("data") or []:
                 ea = e.get("attributes") or {}
                 off = ea.get("offer") or {}
-                n = off.get("name") or ea.get("name") or off.get("code") or "?"
-                kprods[n] = kprods.get(n, 0) + int(ea.get("quantity") or 1)
-        lines += ["", "🔴 <b>Kaspi</b>",
-                  f"Bugün gelen sipariş: <b>{kcnt}</b>",
-                  f"Ürün: <b>{sum(kprods.values())}</b> adet | Tutar: <b>{int(ksum):,}</b> ₸".replace(",", " ")]
-        for n, q in sorted(kprods.items(), key=lambda x: -x[1]):
-            lines.append(f"• {html.escape(n)} — {q}")
+                q = int(ea.get("quantity") or 1)
+                qty += q
+                add(prods, off.get("name") or off.get("code"), q,
+                    float(ea.get("totalPrice") or (ea.get("basePrice") or 0) * q))
+        out = block("🔴 <b>Kaspi</b>", cnt, qty, total, prods)
         if errs and not orders:
-            lines.append("⚠️ " + html.escape(errs[0])[:150])
+            out.append("⚠️ " + html.escape(errs[0])[:150])
         print("Kaspi errors:", errs)
+        return out
     except Exception as e:
-        lines += ["", f"🔴 Kaspi: veri alınamadı ({html.escape(str(e))[:100]})"]
+        return ["", f"🔴 Kaspi: veri alınamadı ({html.escape(str(e))[:100]})"]
 
-# ---- Flip.kz ----
-FLIP = os.environ.get("FLIP_TOKEN")
-if FLIP:
+
+# ---------------- FLIP ----------------
+def flip(d1, d2, today):
+    if not FLIP:
+        return []
+    h = {"Authorization": FLIP, "Accept": "application/json"}
+
     def fl(path):
-        req = urllib.request.Request("https://partner.flip.kz/api/v1/" + path,
-            headers={"Authorization": FLIP, "Accept": "application/json", "User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return json.load(r)
-    def sales(d1, d2):
+        return get("https://partner.flip.kz/api/v1/" + path, h)
+
+    def sales(a, b):
         rows, page = [], 1
         while True:
-            st = fl(f"statistics/sales?dateFrom={d1}&dateTo={d2}&include=items&limit=500&page={page}")
+            st = fl(f"statistics/sales?dateFrom={a}&dateTo={b}&include=items&limit=500&page={page}")
             it = st.get("items") or {}
             rows += it.get("rows") or []
-            if page >= int((it.get("pagination") or {}).get("pages") or 1): break
+            if page >= int((it.get("pagination") or {}).get("pages") or 1):
+                break
             page += 1
         return rows
     try:
-        day = now.strftime("%Y-%m-%d")
-        # kod -> urun adi (son 1 yilin Flip satislarindan)
-        names = {}
-        for r in sales((now - timedelta(days=365)).strftime("%Y-%m-%d"), day):
-            for c in str(r.get("supplierCodes") or "").replace(";", ",").split(","):
-                if c.strip(): names[c.strip()] = r.get("name")
-        # bugun satilanlar
-        fsold = {}
-        for r in sales(day, day):
+        prods, total, qty, orders, ret = {}, 0.0, 0, set(), 0
+        for r in sales(d1.strftime("%Y-%m-%d"), d2.strftime("%Y-%m-%d")):
             if r.get("type") == "sale":
-                fsold[r.get("name", "?")] = fsold.get(r.get("name", "?"), 0) + (r.get("cnt") or 1)
-        # bekleyen siparisler
-        fpend, page = {}, 1
-        while True:
-            od = fl(f"orders?page={page}&limit=100")
-            for g in od.get("data") or []:
-                for it in g.get("items") or []:
-                    codes = it.get("partnerCodes") or []
-                    n = next((names[c] for c in codes if c in names), None) or (", ".join(codes) or str(it.get("produceId")))
-                    fpend[n] = fpend.get(n, 0) + 1
-            pg = od["meta"][0]["pagination"][0] if od.get("meta") else {}
-            if page >= int(pg.get("pages") or 1): break
-            page += 1
-        lines += ["", "🟣 <b>Flip</b>", f"Bekleyen: <b>{sum(fpend.values())}</b> adet"]
-        for n, q in sorted(fpend.items(), key=lambda x: -x[1]):
-            lines.append(f"• {html.escape(n)} — {q}")
-        lines.append(f"Bugün teslim edilen: <b>{sum(fsold.values())}</b> adet")
-        for n, q in sorted(fsold.items(), key=lambda x: -x[1]):
-            lines.append(f"• {html.escape(n)} — {q}")
+                q = int(r.get("cnt") or 1)
+                qty += q
+                total += float(r.get("sellingPrice") or 0) * q
+                orders.add(r.get("order"))
+                add(prods, r.get("name"), q, float(r.get("sellingPrice") or 0) * q)
+            elif r.get("type") == "refund":
+                ret += 1
+        extra = [f"İade: {ret}"] if ret else []
+        # bekleyen siparisler sadece gunluk raporda
+        if today:
+            names = {}
+            for r in sales((d2 - timedelta(days=365)).strftime("%Y-%m-%d"), d2.strftime("%Y-%m-%d")):
+                for c in str(r.get("supplierCodes") or "").replace(";", ",").split(","):
+                    if c.strip():
+                        names[c.strip()] = r.get("name")
+            pend, psum, page = {}, 0.0, 1
+            while True:
+                od = fl(f"orders?page={page}&limit=100")
+                for g in od.get("data") or []:
+                    for it in g.get("items") or []:
+                        codes = it.get("partnerCodes") or []
+                        n = next((names[c] for c in codes if c in names), None) or ", ".join(codes)
+                        pend[n] = pend.get(n, 0) + 1
+                        psum += float(it.get("price") or 0)
+                pg = od["meta"][0]["pagination"][0] if od.get("meta") else {}
+                if page >= int(pg.get("pages") or 1):
+                    break
+                page += 1
+            extra.append(f"Bekleyen sipariş: <b>{sum(pend.values())}</b> adet ({money(psum)} ₸)")
+            for n, q in sorted(pend.items(), key=lambda x: -x[1]):
+                extra.append(f"  ⏳ {html.escape(n)} — {q}")
+            if prods:
+                extra.append("Teslim edilen:")
+        return block("🟣 <b>Flip</b>", len(orders), qty, total, prods, extra=extra)
     except Exception as e:
-        lines += ["", f"🟣 Flip: veri alınamadı ({html.escape(str(e))[:100]})"]
+        return ["", f"🟣 Flip: veri alınamadı ({html.escape(str(e))[:100]})"]
 
-# ---- Wildberries ----
-WB = os.environ.get("WB_TOKEN")
-if WB:
+
+# ---------------- WILDBERRIES ----------------
+def wildberries(d1, d2):
+    if not WB:
+        return []
     try:
-        req = urllib.request.Request(
-            f"https://statistics-api.wildberries.ru/api/v1/supplier/orders?dateFrom={now.strftime('%Y-%m-%d')}&flag=1",
-            headers={"Authorization": WB, "Accept": "application/json", "User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=60) as r:
-            rows = json.load(r) or []
-        wprods, wsum, wcnt, wcanc = {}, 0.0, 0, 0
+        h = {"Authorization": WB, "Accept": "application/json"}
+        url = "https://statistics-api.wildberries.ru/api/v1/supplier/orders?dateFrom="
+        if d1.date() == d2.date():
+            rows = get(url + d1.strftime("%Y-%m-%d") + "&flag=1", h) or []
+        else:
+            rows = get(url + d1.strftime("%Y-%m-%d"), h) or []
+        a, b = d1.strftime("%Y-%m-%d"), d2.strftime("%Y-%m-%d")
+        seen, prods, total, qty, canc = set(), {}, 0.0, 0, 0
         for o in rows:
-            if o.get("isCancel"):
-                wcanc += 1
+            if not (a <= str(o.get("date", ""))[:10] <= b):
                 continue
-            wcnt += 1
-            wsum += float(o.get("priceWithDisc") or o.get("finishedPrice") or 0)
+            key = o.get("srid") or id(o)
+            if key in seen:
+                continue
+            seen.add(key)
+            if o.get("isCancel"):
+                canc += 1
+                continue
+            p = float(o.get("priceWithDisc") or o.get("finishedPrice") or 0)
+            qty += 1
+            total += p
+            n = " ".join(x for x in [o.get("subject"), o.get("brand"), o.get("supplierArticle")] if x) or str(o.get("nmId"))
+            add(prods, n, 1, p)
+        print("WB sample:", json.dumps(rows[:1], ensure_ascii=False)[:600])
+        extra = [f"İptal: {canc}"] if canc else []
+        return block("🟪 <b>Wildberries</b>", qty, qty, total, prods, cur="", extra=extra)
+    except Exception as e:
+        return ["", f"🟪 Wildberries: veri alınamadı ({html.escape(str(e))[:100]})"]
+
+
+# ---------------- SHOPIFY ----------------
+def shopify(d1, d2):
+    if not (SH_ID and SH_SEC):
+        return []
+    try:
+        tb = urllib.parse.urlencode({"grant_type": "client_credentials",
+                                     "client_id": SH_ID, "client_secret": SH_SEC}).encode()
+        tok = get("https://orzax-kz.myshopify.com/admin/oauth/access_token", {}, 30, tb)["access_token"]
+    except Exception as e:
+        return ["", f"🟢 Shopify: giriş yapılamadı ({html.escape(str(e))[:100]})"]
+    try:
+        q = """query($c:String,$q:String){orders(first:100,after:$c,query:$q){
+          pageInfo{hasNextPage endCursor}
+          nodes{cancelledAt currentTotalPriceSet{shopMoney{amount}}
+            lineItems(first:50){nodes{name quantity
+              discountedTotalSet{shopMoney{amount}}}}}}}"""
+        qs = f"created_at:>={d1.isoformat()} created_at:<{(d2 + timedelta(days=1)).isoformat()}"
+        prods, total, cnt, qty, cursor = {}, 0.0, 0, 0, None
+        while True:
+            body = json.dumps({"query": q, "variables": {"c": cursor, "q": qs}}).encode()
+            res = get("https://orzax-kz.myshopify.com/admin/api/2025-01/graphql.json",
+                      {"X-Shopify-Access-Token": tok, "Content-Type": "application/json"}, 30, body)
+            od = res["data"]["orders"]
+            for o in od["nodes"]:
+                if o.get("cancelledAt"):
+                    continue
+                cnt += 1
+                total += float(o["currentTotalPriceSet"]["shopMoney"]["amount"])
+                for li in o["lineItems"]["nodes"]:
+                    qty += li["quantity"]
+                    add(prods, li["name"], li["quantity"],
+                        float(((li.get("discountedTotalSet") or {}).get("shopMoney") or {}).get("amount") or 0))
+            if not od["pageInfo"]["hasNextPage"]:
+                break
+            cursor = od["pageInfo"]["endCursor"]
+        return block("🟢 <b>Shopify (orzax.kz)</b>", cnt, qty, total, prods)
+    except Exception as e:
+        return ["", f"🟢 Shopify: veri alınamadı ({html.escape(str(e))[:100]})"]
+
+
+# ---------------- RAPOR ----------------
+def report(d1, d2):
+    today = d1.date() == d2.date() == datetime.now(TZ).date()
+    title = d1.strftime("%d.%m.%Y") if d1.date() == d2.date() else \
+        f"{d1.strftime('%d.%m.%Y')} – {d2.strftime('%d.%m.%Y')}"
+    lines = [f"📊 <b>Satış raporu — {title}</b>"]
+    lines += kaspi(d1, d2)
+    lines += shopify(d1, d2)
+    lines += wildberries(d1, d2)
+    lines += flip(d1, d2, today)
+    return lines
+
+
+def send(lines, chat=TG_CHAT):
+    chunks, buf = [], ""
+    for ln in lines:
+        if len(buf) + len(ln) + 1 > 3900:
+            chunks.append(buf)
+            buf = ""
+        buf += ln + "\n"
+    chunks.append(buf)
+    for c in chunks:
+        if c.strip():
+            data = urllib.parse.urlencode({"chat_id": chat, "text": c, "parse_mode": "HTML"}).encode()
+            urllib.request.urlopen(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage", data=data, timeout=30)
+    print("\n".join(lines))
+
+
+def day0(d):
+    return d.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+HELP = ("Komutlar:\n/bugun — bugün\n/dun — dün\n/hafta — son 7 gün\n/ay — bu ay\n"
+        "/gecenay — geçen ay\n/rapor 01.11.2026 30.11.2026 — tarih aralığı\n/rapor 15.11.2026 — tek gün")
+
+
+def parse(text):
+    t = text.strip().lower().split("@")[0] if text.strip().startswith("/") else text.strip().lower()
+    now = datetime.now(TZ)
+    td = day0(now)
+    dates = re.findall(r"(\d{1,2})[./](\d{1,2})[./](\d{4})", text)
+    if dates:
+        ds = [datetime(int(y), int(m), int(d), tzinfo=TZ) for d, m, y in dates]
+        return min(ds), max(ds)
+    if t.startswith(("/bugun", "/bugün", "bugün", "bugun")):
+        return td, td
+    if t.startswith(("/dun", "/dün", "dün", "dun")):
+        return td - timedelta(days=1), td - timedelta(days=1)
+    if t.startswith(("/hafta", "hafta")):
+        return td - timedelta(days=6), td
+    if t.startswith(("/gecenay", "/geçenay", "geçen ay", "gecen ay")):
+        first = td.replace(day=1)
+        last = first - timedelta(days=1)
+        return last.replace(day=1), last
+    if t.startswith(("/ay", "ay", "aylık", "aylik")):
+        return td.replace(day=1), td
+    return None
+
+
+def poll():
+    base = f"https://api.telegram.org/bot{TG_TOKEN}/"
+    upd = json.load(urllib.request.urlopen(base + "getUpdates?timeout=0", timeout=30)).get("result") or []
+    if not upd:
+        return
+    # okundu olarak isaretle
+    urllib.request.urlopen(base + f"getUpdates?offset={upd[-1]['update_id'] + 1}&timeout=0", timeout=30)
+    for u in upd:
+        m = u.get("message") or u.get("channel_post") or {}
+        chat = str((m.get("chat") or {}).get("id"))
+        text = m.get("text") or ""
+        if chat != TG_CHAT or not text:
+            continue
+        if text.strip().lower().startswith(("/start", "/yardim", "/yardım", "/help")):
+            send([HELP], chat)
+            continue
+        rng = parse(text)
+        if not rng:
+            continue
+        send(["⏳ Rapor hazırlanıyor..."], chat)
+        send(report(*rng), chat)
+
+
+if __name__ == "__main__":
+    if os.environ.get("MODE") == "poll":
+        poll()
+    else:
+        d = day0(datetime.now(TZ))
+        send(report(d, d))
